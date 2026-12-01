@@ -83,3 +83,29 @@ these folders; upload them as iPhone Duo screenshots separately.
 
 Revert the commit that added this file. The bridge is additive, so removing it
 returns the shell to its previous behavior.
+
+## Side strip on the right (November 30, 2026)
+
+The owner's report from a real Duo: "a side letterbox on the right on front
+screen as well as unfolded". iOS reports a right safe area as tall as the
+screen on the Duo: about 84 pt beside the corner camera on the folded front
+screen, and about 85 pt beside the clock and status ring on the open inner
+screen held sideways. `ContentView` kept the web view inside the side safe
+area, so the page stopped short and an empty strip ran down the right.
+
+- `ContentView.swift`: on a device with a hinge (`HingeProbe`, a
+  `UIHingeInteraction` on an empty view) the web view also ignores the side
+  safe areas. Every other device keeps them, so an iPhone on its side is
+  unchanged (checked: pixel-identical).
+- `scripts/sync-web.sh` adds `viewport-fit=cover` to the iOS page only, so the
+  page can read the insets.
+- `offline.css`: under `html[data-duo-status]` the page takes the full width and
+  only the header, which sits level with the camera and status ring, keeps its
+  controls inside the right inset (`.header-end` in book pose).
+
+Checked on the iPhone Duo simulator (iOS 27.2, Debug builds of main and of
+this change, posed with the simulator's posture control): folded front screen,
+lying flat sideways and book pose, before and after. iPhone 17 Pro upright and
+sideways match main. Not checked: the inner screen upright, Create, a loaded
+image or the animation dialog on the Duo, and hardware.
+

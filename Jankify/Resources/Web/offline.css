@@ -36,3 +36,16 @@ html[data-native="android"] input[type=range] { height: 48px; }
 html[data-native="android"] .row input[type=color] { width: 48px; height: 48px; }
 html[data-native="android"] .row input[type=checkbox] { width: 24px; height: 24px; margin: 12px; }
 html[data-native="android"] .row label { display: inline-flex; align-items: center; min-height: 48px; }
+
+/* iPhone Duo (the fold bridge sets data-duo-status only there, and only there
+   does the iOS web view run to the side edges: ContentView.swift). iOS reports
+   a right inset as tall as the screen for the corner camera on the folded
+   front screen, and for the clock and status ring on the open inner screen,
+   though they only fill its top. The page takes the full width; only the
+   header, which sits level with them, keeps its controls inside the inset. */
+html[data-duo-status] body { padding-left: env(safe-area-inset-left, 0px); }
+html[data-duo-status] header { padding-right: calc(20px + env(safe-area-inset-right, 0px)); }
+@media (min-width: 801px) {
+  html[data-duo-pose="book"] header { padding-right: 0; }
+  html[data-duo-pose="book"] .header-end { padding-right: calc(20px + env(safe-area-inset-right, 0px)); }
+}
