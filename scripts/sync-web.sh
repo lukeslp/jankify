@@ -21,6 +21,7 @@ sync_bundle() {
   web_dir=$1
   bridge_script=$2
   strip_app_store_link=$3
+  cover_viewport=${4:-false}
   output_html="$web_dir/index.html"
   temporary_html="$output_html.tmp"
 
@@ -33,6 +34,14 @@ sync_bundle() {
     s{</body>}{<script src="$ENV{BRIDGE_SCRIPT}"></script>\n</body>};
     s{href="https://jankify\.app/create/"}{href="create/app/index.html#/effects"}g;
   ' "$temporary_html"
+  if [ "$cover_viewport" = "true" ]; then
+    # The iOS web view runs to the side edges; the page needs the real
+    # safe-area insets (offline.css pads with them).
+    perl -0pi -e '
+      my $n = s{<meta name="viewport" content="width=device-width,initial-scale=1">}{<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">};
+      die "sync-web: viewport meta not found in the iOS page\n" unless $n == 1;
+    ' "$temporary_html"
+  fi
   if [ "$strip_app_store_link" = "true" ]; then
     perl -0pi -e 's{\n  <a class="btn" id="store-link" href="https://apps\.apple\.com/app/id6782693852"[^>]*>.*?</a>\n}{}s' "$temporary_html"
   fi
@@ -68,7 +77,7 @@ android_wording() {
   ' "$1"
 }
 
-sync_bundle "$repo_root/Jankify/Resources/Web" "ios-bridge.js" "true"
+sync_bundle "$repo_root/Jankify/Resources/Web" "ios-bridge.js" "true" "true"
 
 rm -rf "$repo_root/create"
 cp -R "$create_source" "$repo_root/create"
