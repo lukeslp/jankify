@@ -1,9 +1,6 @@
 # Jankify
 
-[![Live](https://img.shields.io/badge/live-jankify.app-4ad7d1?style=flat-square)](https://jankify.app/)
-[![App Store](https://img.shields.io/badge/App_Store-iPhone_and_iPad-blue?style=flat-square)](https://apps.apple.com/us/app/jankify-glitch-pixel-art/id6782693852)
-[![Android download](https://img.shields.io/badge/Android-direct_download-34A853?style=flat-square)](https://dr.eamer.dev/downloads/apps/jankify/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
+[Browser app](https://jankify.app/) · [App Store](https://apps.apple.com/us/app/jankify-glitch-pixel-art/id6782693852) · [Android download](https://dr.eamer.dev/downloads/apps/jankify/)
 
 Jankify turns photos and short clips into pixel art, Lite Brite boards, ASCII, emoji mosaics, hatching, rough sketches, polygons, and Voronoi art. Its Create workspace generates seeded backgrounds, starscapes, planets, sprites, ships, effects, and explosions.
 
@@ -69,7 +66,7 @@ The importer requires a clean checkout, copies committed files from an explicit 
 
 ## iOS
 
-Use Xcode with an iOS 17 or later SDK and XcodeGen. Choose an installed simulator in the destination argument:
+Use Xcode with an SDK containing the iOS 27.1 hinge APIs and XcodeGen. The current source references these APIs in `Jankify/DuoBridge.swift` and `Jankify/ContentView.swift`, so an older SDK cannot compile it. The deployment target remains iOS 17; hinge support is guarded by runtime availability checks. Choose an installed simulator in the destination argument:
 
 ```sh
 ./scripts/sync-web.sh
@@ -119,8 +116,6 @@ The interfaces include semantic labels, visible keyboard focus, status announcem
 
 Keep rendering changes in the shared source and regenerate native copies. Include the Node tests above with changes to codecs, animation limits, or bridges; run the relevant native tests when changing shell behavior. Describe how to reproduce visual changes and include the browser or device you used. Keep signing keys, local settings, and private test media out of commits.
 
-## Author and license
-
-Luke Steuber — [lukesteuber.com](https://lukesteuber.com) · [GitHub](https://github.com/lukeslp)
+## License
 
 Jankify's original code is [MIT licensed](LICENSE). Bundled libraries and adapted generators retain their own notices; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Source publication does not change any installed app or store release.
