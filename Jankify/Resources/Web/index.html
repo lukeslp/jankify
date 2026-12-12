@@ -1145,7 +1145,6 @@ const state = {
   seed: Date.now(),
   renderPending: false,
   sourceAnimation: null,
-  lastAnimationFrames: null,
 };
 
 let sourceImage = null;
@@ -1806,7 +1805,7 @@ function buildBriteSprites(pegSize) {
   return briteSpriteCache.sprites;
 }
 
-function renderBrite(canvas, briteGrid, glowPct) {
+function renderBrite(canvas, briteGrid, glowPct, animating) {
   const ctx = canvas.getContext("2d");
   ctx.save();
   ctx.fillStyle = "#000";
@@ -1815,7 +1814,7 @@ function renderBrite(canvas, briteGrid, glowPct) {
   const { caps, halos } = buildBriteSprites(briteGrid.pegSize);
   const haloHalf = halos[0].width / 2;
   const capHalf = caps[0].width / 2;
-  const additive = !reducedMotion?.matches && !state.briteAnimating;
+  const additive = !reducedMotion?.matches && !animating;
 
   if (glowPct > 0) {
     ctx.globalCompositeOperation = additive ? "lighter" : "source-over";
@@ -1914,31 +1913,31 @@ function renderHatch(canvas, segs, p, imageData) {
   }
 }
 
-function getHatchParams() {
-  const spacing = parseInt($("hatch-spacing").value, 10);
-  const jitter = parseInt($("hatch-jitter").value, 10) / 100;
+function getHatchParams(control = $) {
+  const spacing = parseInt(control("hatch-spacing").value, 10);
+  const jitter = parseInt(control("hatch-jitter").value, 10) / 100;
   return {
     spacing,
-    width: parseFloat($("hatch-width").value),
-    angle: parseInt($("hatch-angle").value, 10),
-    levels: parseInt($("hatch-levels").value, 10),
+    width: parseFloat(control("hatch-width").value),
+    angle: parseInt(control("hatch-angle").value, 10),
+    levels: parseInt(control("hatch-levels").value, 10),
     offsetJit: jitter * spacing * 0.5,
     angleJit: jitter * (12 * Math.PI / 180),
-    ink: $("hatch-ink").value,
-    paper: $("hatch-paper").value,
-    inkSource: $("hatch-ink-source").checked,
+    ink: control("hatch-ink").value,
+    paper: control("hatch-paper").value,
+    inkSource: control("hatch-ink-source").checked,
   };
 }
 
-function getRoughParams() {
+function getRoughParams(control = $) {
   return {
-    cell: parseInt($("rough-cell").value, 10),
-    roughness: parseFloat($("rough-roughness").value),
-    bowing: parseFloat($("rough-bowing").value),
-    fillStyle: $("rough-fill").value,
-    gap: parseInt($("rough-gap").value, 10),
-    outline: $("rough-outline").checked,
-    paper: $("rough-paper").value,
+    cell: parseInt(control("rough-cell").value, 10),
+    roughness: parseFloat(control("rough-roughness").value),
+    bowing: parseFloat(control("rough-bowing").value),
+    fillStyle: control("rough-fill").value,
+    gap: parseInt(control("rough-gap").value, 10),
+    outline: control("rough-outline").checked,
+    paper: control("rough-paper").value,
   };
 }
 function roughCellOpts(p, hex, seed) {
@@ -1954,7 +1953,7 @@ function roughCellOpts(p, hex, seed) {
     seed: (seed % 2147483646) + 1,
   };
 }
-function renderRough(canvas, cells, p) {
+function renderRough(canvas, cells, p, seed = state.seed) {
   const ctx = canvas.getContext("2d");
   ctx.fillStyle = p.paper;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -1963,7 +1962,7 @@ function renderRough(canvas, cells, p) {
     const cell = cells[i];
     if (cell.alpha < 16) continue;
     const hex = rgbToHex(cell.rgb[0], cell.rgb[1], cell.rgb[2]);
-    rc.rectangle(cell.x, cell.y, cell.w, cell.h, roughCellOpts(p, hex, state.seed + i * 101));
+    rc.rectangle(cell.x, cell.y, cell.w, cell.h, roughCellOpts(p, hex, seed + i * 101));
   }
 }
 
@@ -2004,40 +2003,49 @@ function imageToImageData(img, maxDim) {
 // -----------------------------------------------------------------------------
 // LZW (GIF variant)
 // -----------------------------------------------------------------------------
-function lzwDecode(bytes, minCodeSize) {
+function lzwDecode(bytes, minCodeSize, pixelCount) {
+  if (!Number.isInteger(minCodeSize) || minCodeSize < 2 || minCodeSize > 8) throw new Error("Invalid GIF code size");
   const clear = 1 << minCodeSize;
   const eoi = clear + 1;
-  let codeSize = minCodeSize + 1;
-  let next = eoi + 1;
-  let dict = new Array(4096);
-  const reset = () => {
-    codeSize = minCodeSize + 1;
-    dict = new Array(4096);
-    for (let i = 0; i < clear; i++) dict[i] = [i];
-    next = eoi + 1;
-  };
-  reset();
-  const out = [];
-  let bitBuf = 0, bitCount = 0, pos = 0, prev = null;
+  let codeSize = minCodeSize + 1, next = eoi + 1;
+  const prefix = new Uint16Array(4096);
+  const suffix = new Uint8Array(4096);
+  const stack = new Uint8Array(4096);
+  const out = new Uint8Array(pixelCount);
+  let bitBuf = 0, bitCount = 0, pos = 0, prev = -1, first = 0, written = 0;
   for (;;) {
     while (bitCount < codeSize && pos < bytes.length) { bitBuf |= bytes[pos++] << bitCount; bitCount += 8; }
-    if (bitCount < codeSize) break;
+    if (bitCount < codeSize) {
+      // Older exports wrote EOI at the previous width when the final code grew the dictionary.
+      if (written === pixelCount && next === (1 << (codeSize - 1)) &&
+          bitCount === codeSize - 1 && bitBuf === eoi) break;
+      throw new Error("Truncated GIF codes");
+    }
     const code = bitBuf & ((1 << codeSize) - 1);
     bitBuf >>= codeSize; bitCount -= codeSize;
-    if (code === clear) { reset(); prev = null; continue; }
+    if (code === clear) { codeSize = minCodeSize + 1; next = eoi + 1; prev = -1; continue; }
     if (code === eoi) break;
-    let entry;
-    if (code < next && dict[code] !== undefined) entry = dict[code];
-    else if (prev) entry = prev.concat(prev[0]);
-    else break;
-    for (let i = 0; i < entry.length; i++) out.push(entry[i]);
-    if (prev && next < 4096) {
-      dict[next++] = prev.concat(entry[0]);
+    if (code > next || (code === next && prev < 0)) throw new Error("Invalid GIF dictionary reference");
+    let entry = code, depth = 0;
+    // The next code can refer to the previous string plus its first symbol.
+    if (code === next) { stack[depth++] = first; entry = prev; }
+    while (entry >= clear) {
+      stack[depth++] = suffix[entry];
+      entry = prefix[entry];
+    }
+    first = entry;
+    stack[depth++] = first;
+    if (written + depth > pixelCount) throw new Error("Excess GIF frame pixels");
+    while (depth) out[written++] = stack[--depth];
+    if (prev >= 0 && next < 4096) {
+      prefix[next] = prev;
+      suffix[next++] = first;
       if (next >= (1 << codeSize) && codeSize < 12) codeSize++;
     }
-    prev = entry;
+    prev = code;
   }
-  return Uint8Array.from(out);
+  if (written !== pixelCount) throw new Error("Incomplete GIF frame");
+  return out;
 }
 
 function lzwEncode(indices, minCodeSize) {
@@ -2046,16 +2054,18 @@ function lzwEncode(indices, minCodeSize) {
   let nextCode = eoi + 1;
   let codeSize = minCodeSize + 1;
   let table = new Map();
-  const out = [];
+  // At most one 12-bit code per index plus infrequent clears and EOI.
+  const out = new Uint8Array(indices.length * 2 + 4);
+  let written = 0;
   let bitBuf = 0, bitCount = 0;
   const emit = code => {
     bitBuf |= code << bitCount; bitCount += codeSize;
-    while (bitCount >= 8) { out.push(bitBuf & 0xff); bitBuf >>= 8; bitCount -= 8; }
+    while (bitCount >= 8) { out[written++] = bitBuf & 0xff; bitBuf >>= 8; bitCount -= 8; }
   };
   if (!indices.length) {
     emit(clear); emit(eoi);
-    if (bitCount > 0) out.push(bitBuf & 0xff);
-    return Uint8Array.from(out);
+    if (bitCount > 0) out[written++] = bitBuf & 0xff;
+    return out.subarray(0, written);
   }
   emit(clear);
   let prefix = indices[0];
@@ -2076,9 +2086,10 @@ function lzwEncode(indices, minCodeSize) {
     prefix = k;
   }
   emit(prefix);
+  if (nextCode === (1 << codeSize) && codeSize < 12) codeSize++;
   emit(eoi);
-  if (bitCount > 0) out.push(bitBuf & 0xff);
-  return Uint8Array.from(out);
+  if (bitCount > 0) out[written++] = bitBuf & 0xff;
+  return out.subarray(0, written);
 }
 
 // -----------------------------------------------------------------------------
@@ -2097,22 +2108,45 @@ function decodeGif(buffer, options) {
   if (b[0] !== 0x47 || b[1] !== 0x49 || b[2] !== 0x46) throw new Error("not a GIF");
   const maxFrames = Number.isFinite(options.maxFrames) ? Math.max(1, Math.floor(options.maxFrames)) : Infinity;
   const maxDimension = Number.isFinite(options.maxDimension) ? Math.max(1, Math.floor(options.maxDimension)) : Infinity;
-  const maxDecodedBytes = Number.isFinite(options.maxDecodedBytes) ? Math.max(1, Math.floor(options.maxDecodedBytes)) : Infinity;
+  const maxDecodedBytes = Number.isFinite(options.maxDecodedBytes) ? Math.max(1, Math.floor(options.maxDecodedBytes)) : 256 * 1_024 * 1_024;
   let p = 6;
-  const u16 = () => (b[p++] | (b[p++] << 8));
+  const requireBytes = n => {
+    if (n > b.length - p) throw new Error("Truncated GIF block");
+  };
+  const byte = () => { requireBytes(1); return b[p++]; };
+  const u16 = () => byte() | (byte() << 8);
   const width = u16(), height = u16();
   const screenBytes = width * height * 4;
   if (!width || !height || !Number.isSafeInteger(screenBytes) || screenBytes > maxDecodedBytes) {
     throw new Error("This GIF exceeds the decoded pixel budget. Choose a smaller image.");
   }
-  const packed = b[p++]; p += 2;
-  const readCT = n => { const t = new Uint8Array(n * 3); for (let i = 0; i < n * 3; i++) t[i] = b[p++]; return t; };
+  const packed = byte();
+  requireBytes(2);
+  p += 2;
+  const readCT = n => {
+    requireBytes(n * 3);
+    const table = b.subarray(p, p + n * 3);
+    p += n * 3;
+    return table;
+  };
   const gct = (packed & 0x80) ? readCT(2 << (packed & 7)) : null;
-  const subBlocks = () => {
-    const parts = []; let n, len = 0;
-    while ((n = b[p++]) !== 0) { parts.push(b.subarray(p, p + n)); p += n; len += n; }
-    const out = new Uint8Array(len); let o = 0;
-    for (const s of parts) { out.set(s, o); o += s.length; }
+  const subBlocks = (skip, budget) => {
+    let start = p, len = 0;
+    for (let n = byte(); n; n = byte()) {
+      requireBytes(n);
+      p += n;
+      len += n;
+    }
+    if (skip) return;
+    if (len > budget) throw new Error("This GIF exceeds the decoded pixel budget. Choose a shorter or smaller GIF.");
+    // Copy only validated spans, without retaining an object per sub-block.
+    const out = new Uint8Array(len);
+    for (let o = 0; o < len;) {
+      const n = b[start++];
+      out.set(b.subarray(start, start + n), o);
+      start += n;
+      o += n;
+    }
     return out;
   };
   const frames = [];
@@ -2123,10 +2157,6 @@ function decodeGif(buffer, options) {
   const screen = new Uint8ClampedArray(width * height * 4);
   const retainFrame = () => {
     const bytes = retainedWidth * retainedHeight * 4;
-    // Account for the compositing screen and a possible disposal-method-3 snapshot.
-    if (retainedBytes + bytes + (screenBytes * 2) > maxDecodedBytes) {
-      throw new Error("This GIF exceeds the decoded pixel budget. Choose a shorter or smaller GIF.");
-    }
     const data = new Uint8ClampedArray(bytes);
     for (let y = 0; y < retainedHeight; y++) {
       const sourceY = Math.min(height - 1, Math.floor(y * height / retainedHeight));
@@ -2145,31 +2175,36 @@ function decodeGif(buffer, options) {
   };
   let delayMs = 100, disposal = 0, transparent = -1, saved = null;
   for (;;) {
-    const block = b[p++];
-    if (block === 0x3b || block === undefined) break;
+    const block = byte();
+    if (block === 0x3b) break;
     if (block === 0x21) {
-      const label = b[p++];
+      const label = byte();
       if (label === 0xf9) {
-        p++;
-        const flags = b[p++];
+        if (byte() !== 4) throw new Error("Invalid GIF control block");
+        const flags = byte();
         delayMs = u16() * 10;
-        const tIndex = b[p++]; p++;
+        const tIndex = byte();
+        if (byte() !== 0) throw new Error("Missing GIF control block terminator");
         disposal = (flags >> 2) & 7;
         transparent = (flags & 1) ? tIndex : -1;
       } else {
-        while (b[p] !== 0) p += b[p] + 1;
-        p++;
+        subBlocks(true);
       }
       continue;
     }
     if (block === 0x2c) {
       if (frames.length >= maxFrames) return { width, height, frames, truncated: true };
       const fx = u16(), fy = u16(), fw = u16(), fh = u16();
-      const fp = b[p++];
+      if (!fw || !fh || fx + fw > width || fy + fh > height) throw new Error("Invalid GIF frame rectangle");
+      const fp = byte();
       const interlaced = !!(fp & 0x40);
       const lct = (fp & 0x80) ? readCT(2 << (fp & 7)) : gct;
-      const minCode = b[p++];
-      const indices = lzwDecode(subBlocks(), minCode);
+      const minCode = byte();
+      if (minCode < 2 || minCode > 8) throw new Error("Invalid GIF code size");
+      // Reserve the screen, disposal snapshot, retained RGBA and decoded indices before expansion.
+      const remaining = maxDecodedBytes - retainedBytes - screenBytes * 2 - retainedWidth * retainedHeight * 4 - fw * fh;
+      if (remaining < 0) throw new Error("This GIF exceeds the decoded pixel budget. Choose a shorter or smaller GIF.");
+      const indices = lzwDecode(subBlocks(false, remaining), minCode, fw * fh);
       if (disposal === 3) saved = screen.slice();
       const order = interlaced ? deinterlace(fh) : null;
       for (let row = 0; row < fh; row++) {
@@ -2191,7 +2226,7 @@ function decodeGif(buffer, options) {
       transparent = -1;
       continue;
     }
-    break;
+    throw new Error("Invalid GIF block");
   }
   return { width, height, frames, truncated: false };
 }
@@ -2251,7 +2286,8 @@ function encodeGif(opts) {
   let bits = 1;
   while ((1 << bits) < colors.length) bits++;
   const ctEntries = 1 << bits;
-  const out = [];
+  const parts = [];
+  let out = [];
   const push = (...xs) => { for (const x of xs) out.push(x & 0xff); };
   const u16 = v => push(v, v >> 8);
   push(0x47, 0x49, 0x46, 0x38, 0x39, 0x61);
@@ -2272,37 +2308,35 @@ function encodeGif(opts) {
     push(minCode);
     const idx = new Uint8Array(f.width * f.height);
     for (let i = 0; i < idx.length; i++) idx[i] = nearest(f.data[i * 4], f.data[i * 4 + 1], f.data[i * 4 + 2]);
+    if (opts.releaseFrames) f.data = null;
     const data = lzwEncode(idx, minCode);
+    parts.push(Uint8Array.from(out));
+    out = [];
+    const blocks = new Uint8Array(data.length + Math.ceil(data.length / 255) + 1);
+    let pos = 0;
     for (let i = 0; i < data.length; i += 255) {
-      const end = Math.min(i + 255, data.length);
-      push(end - i);
-      for (let j = i; j < end; j++) push(data[j]);
+      const block = data.subarray(i, i + 255);
+      blocks[pos++] = block.length;
+      blocks.set(block, pos);
+      pos += block.length;
     }
-    push(0x00);
+    parts.push(blocks);
   }
   push(0x3b);
-  return Uint8Array.from(out);
+  parts.push(Uint8Array.from(out));
+  const bytes = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let offset = 0;
+  for (const part of parts) { bytes.set(part, offset); offset += part.length; }
+  return bytes;
 }
 
 // -----------------------------------------------------------------------------
 // Animation safety (WCAG 2.3.1 flash analysis + frame-delay floor)
 // -----------------------------------------------------------------------------
-function frameLuma(frame) {
-  const d = frame.data;
-  const lin = c => c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-  let sum = 0;
-  for (let i = 0; i < d.length; i += 4) {
-    sum += 0.2126 * lin(d[i] / 255) + 0.7152 * lin(d[i + 1] / 255) + 0.0722 * lin(d[i + 2] / 255);
-  }
-  return sum / (d.length / 4);
-}
-
-function analyzeFlash(frames, fps) {
+function wholeFrameFlashes(lumas, fps) {
   // WCAG 2.3.1: a general flash is a pair of opposing changes in relative
   // luminance of at least 0.10 where the darker image is below 0.80. Gradual
   // rises and falls count once, however many frames they take.
-  if (frames.length < 2) return { maxFlashesPerSec: 0 };
-  const lumas = frames.map(frameLuma);
   const n = lumas.length;
   const windowFrames = Math.max(1, Math.round(fps));
   // The animation loops, so walk enough repeats to cover a full window from any start.
@@ -2334,7 +2368,70 @@ function analyzeFlash(frames, fps) {
     for (const c of changes) { if (c.at >= w && c.at < w + windowFrames) count++; }
     if (count > worst) worst = count;
   }
-  return { maxFlashesPerSec: worst / 2 };
+  return worst / 2;
+}
+
+function analyzeFlash(frames, fps) {
+  const n = frames.length;
+  if (n < 2) return { maxFlashesPerSec: 0 };
+  const { width, height } = frames[0];
+  const pixels = width * height;
+  if (!Number.isFinite(fps) || fps <= 0 || fps > 1000 || !pixels ||
+      frames.some(f => f.width !== width || f.height !== height || f.data?.length !== pixels * 4)) {
+    return { maxFlashesPerSec: Infinity };
+  }
+
+  const linear = Float64Array.from({ length: 256 }, (_, i) => {
+    const c = i / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  const lumas = new Float64Array(n);
+  const changed = new Uint32Array(n);
+  // Track each pixel independently so opposite changes in different regions add.
+  // Warm up for one loop to include runs spanning the last-to-first seam.
+  const values = [0, 0, 0, 0], low = [], high = [], direction = [];
+  const threshold = [0.1, 0.2, 0.2, 0.1];
+  for (let p = 0; p < pixels * 4; p += 4) {
+    for (let i = 0; i < 2 * n; i++) {
+      const d = frames[i % n].data;
+      const r = linear[d[p]], g = linear[d[p + 1]], b = linear[d[p + 2]];
+      values[0] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      if (i < n) lumas[i] += values[0];
+      // Also check chromatic contrasts (including saturated red) and opacity.
+      values[1] = r - g;
+      values[2] = b - g;
+      values[3] = d[p + 3] / 255;
+      let transition = false;
+      for (let k = 0; k < values.length; k++) {
+        const v = values[k];
+        if (!i) { low[k] = high[k] = v; direction[k] = 0; continue; }
+        if (v < low[k]) low[k] = v;
+        if (v > high[k]) high[k] = v;
+        // Count gradual movement once, then wait for an opposing excursion.
+        if (direction[k] <= 0 && v - low[k] >= threshold[k] && (k || low[k] < 0.8)) {
+          direction[k] = 1;
+          high[k] = v;
+          transition = true;
+        } else if (direction[k] >= 0 && high[k] - v >= threshold[k] && (k || v < 0.8)) {
+          direction[k] = -1;
+          low[k] = v;
+          transition = true;
+        }
+      }
+      if (transition && i >= n) changed[i - n]++;
+    }
+  }
+  const windowFrames = Math.ceil(fps);
+  let worst = 0;
+  for (let w = 0; w < n; w++) {
+    let count = 0;
+    for (let i = 0; i < windowFrames; i++) {
+      if (changed[(w + i) % n] * 4 >= pixels) count++;
+    }
+    worst = Math.max(worst, count);
+  }
+  for (let i = 0; i < n; i++) lumas[i] /= pixels;
+  return { maxFlashesPerSec: Math.max(worst / 2, wholeFrameFlashes(lumas, fps)) };
 }
 
 function clampDelays(frames, floorMs) {
@@ -2348,46 +2445,82 @@ const ANIM = {
   MAX_DIM: 640,
   MAX_FRAMES: 300,
   MAX_VIDEO_SECONDS: 10,
+  MAX_FRAME_BYTES: 256 * 1_024 * 1_024,
   DELAY_FLOOR_SAFE_MS: 167,
   MODES: ["pixel", "brite", "ascii", "emoji", "hatch", "rough"],
 };
-let animState = { abort: false, lastGif: null, notice: "" };
+const animState = { importing: false, active: false, abort: false, previewPending: false };
 
-function animationFrameBudget() {
+function animationJob(kind) {
+  const controls = new Map();
+  for (const el of document.querySelectorAll("aside input[id], aside select[id]")) {
+    controls.set(el.id, { value: el.value, checked: el.checked });
+  }
   const fps = parseInt($("animation-fps").value, 10) || 12;
   const seconds = parseInt($("clip-seconds").value, 10) || 6;
-  return Math.max(1, Math.min(ANIM.MAX_FRAMES, Math.ceil(fps * seconds)));
+  return {
+    kind, fps, seconds, source: state.sourceAnimation,
+    maxFrames: Math.max(1, Math.min(ANIM.MAX_FRAMES, Math.ceil(fps * seconds))),
+    state: { mode: state.mode, seed: state.seed, briteAnimating: true },
+    $: id => controls.get(id),
+    asciiColor: document.querySelector('input[name="ascii-color"]:checked').value,
+  };
 }
 
-function frameToScaledImageData(frame, maxDim) {
-  const scale = Math.min(1, maxDim / Math.max(frame.width, frame.height));
-  const w = Math.max(1, Math.round(frame.width * scale));
-  const h = Math.max(1, Math.round(frame.height * scale));
-  const src = document.createElement("canvas");
-  src.width = frame.width; src.height = frame.height;
-  src.getContext("2d").putImageData(new ImageData(frame.data, frame.width, frame.height), 0, 0);
-  if (w === frame.width && h === frame.height) return src.getContext("2d").getImageData(0, 0, w, h);
-  const dst = document.createElement("canvas");
-  dst.width = w; dst.height = h;
-  const dctx = dst.getContext("2d");
-  dctx.imageSmoothingEnabled = true;
-  dctx.drawImage(src, 0, 0, w, h);
-  return dctx.getImageData(0, 0, w, h);
+function pixelDimensions(width, height, gridSize) {
+  const aspect = width / height;
+  return aspect >= 1
+    ? [gridSize, Math.max(1, Math.round(gridSize / aspect))]
+    : [Math.max(1, Math.round(gridSize * aspect)), gridSize];
 }
 
-async function framesFromGif(file) {
+function animationLayout(job, w, h, count) {
+  const mode = job.state.mode;
+  const read = id => parseInt(job.$(id).value, 10);
+  let width = w, height = h;
+  if (mode === "pixel") {
+    const [cols, rows] = pixelDimensions(w, h, read("pixel-grid"));
+    width = cols * read("pixel-display");
+    height = rows * read("pixel-display");
+  } else if (mode === "emoji" || mode === "ascii") {
+    const cell = read(mode === "emoji" ? "emoji-window" : "ascii-cell");
+    const scale = mode === "emoji" ? read("emoji-scale") : cell;
+    width = Math.max(1, Math.floor(w / cell)) * scale;
+    height = Math.max(1, Math.floor(h / cell)) * scale;
+  } else if (mode === "brite" && job.$("brite-classic").checked) {
+    width = h > w ? 720 : 960;
+    height = h > w ? 960 : 720;
+  }
+  const columns = job.kind === "sheet" ? Math.min(count, read("sheet-columns")) : 1;
+  const rows = job.kind === "sheet" ? Math.ceil(count / columns) : 1;
+  const bytes = width * height * 4;
+  const sourceBytes = w * h * 4 * count;
+  // Captures replace source frames one at a time. A sheet coexists with the source.
+  const peak = job.kind === "sheet"
+    ? sourceBytes + bytes * (columns * rows + 1)
+    : Math.max(sourceBytes, bytes * count) + bytes * 2;
+  if ((job.kind === "sheet" && (width * columns > 8192 || height * rows > 8192)) ||
+      bytes > 64 * 1_024 * 1_024 ||
+      !Number.isSafeInteger(peak) || peak <= 0 || peak > ANIM.MAX_FRAME_BYTES) {
+    throw new Error("Animation exceeds the frame memory budget. Reduce output size or clip length.");
+  }
+  return { width, height, columns, rows };
+}
+
+async function framesFromGif(file, job) {
   showLoading(true, "Loading GIF data…", 5);
   await nextFrame();
   const buf = await file.arrayBuffer();
   showLoading(true, "Decoding GIF frames…", 15);
   await nextFrame();
+  if (animState.abort) throw new Error("aborted");
   const gif = decodeGif(buf, {
-    maxFrames: animationFrameBudget(),
+    maxFrames: job.maxFrames,
     maxDimension: ANIM.MAX_DIM,
-    maxDecodedBytes: 256 * 1_024 * 1_024,
+    maxDecodedBytes: ANIM.MAX_FRAME_BYTES,
   });
   if (!gif.frames.length) throw new Error("No frames found in that GIF");
-  const limitMs = parseInt($("clip-seconds").value, 10) * 1000;
+  const limitMs = job.seconds * 1000;
   let elapsed = 0;
   const limited = [];
   for (const frame of gif.frames) {
@@ -2396,7 +2529,6 @@ async function framesFromGif(file) {
     elapsed += Math.max(1, frame.delayMs || 100);
   }
   const wasTrimmed = limited.length < gif.frames.length;
-  if (gif.truncated || wasTrimmed) Object.defineProperty(limited, "truncated", { value: true });
   return {
     width: limited[0].width,
     height: limited[0].height,
@@ -2410,9 +2542,15 @@ function waitForMedia(target, event, errorEvent) {
     const clean = () => {
       target.removeEventListener(event, ok);
       target.removeEventListener(errorEvent || "error", fail);
+      if (animState.wake === cancel) animState.wake = null;
     };
     const ok = () => { clean(); resolve(); };
     const fail = () => { clean(); reject(new Error("This browser could not decode that video")); };
+    const cancel = () => { clean(); reject(new Error("aborted")); };
+    if (animState.active) {
+      if (animState.abort) return cancel();
+      animState.wake = cancel;
+    }
     target.addEventListener(event, ok, { once: true });
     target.addEventListener(errorEvent || "error", fail, { once: true });
   });
@@ -2445,11 +2583,18 @@ async function openVideoFile(file) {
   }
 }
 
-function videoFrameCanvas(video, maxDim) {
+function videoFrameDimensions(video, maxDim) {
   const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
+  return {
+    width: Math.max(1, Math.round(video.videoWidth * scale)),
+    height: Math.max(1, Math.round(video.videoHeight * scale)),
+  };
+}
+
+function videoFrameCanvas(video, dimensions) {
   const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
-  canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+  canvas.width = dimensions.width;
+  canvas.height = dimensions.height;
   canvas.getContext("2d").drawImage(video, 0, 0, canvas.width, canvas.height);
   return canvas;
 }
@@ -2458,27 +2603,30 @@ async function previewFromVideo(file) {
   const opened = await openVideoFile(file);
   try {
     await seekVideo(opened.video, Math.min(0.05, opened.video.duration / 2));
-    return videoFrameCanvas(opened.video, parseInt($("max-dim").value, 10));
+    const dimensions = videoFrameDimensions(opened.video, parseInt($("max-dim").value, 10));
+    return videoFrameCanvas(opened.video, dimensions);
   } finally {
     URL.revokeObjectURL(opened.url);
   }
 }
 
-async function framesFromVideo(file) {
+async function framesFromVideo(file, job) {
   const opened = await openVideoFile(file);
   try {
-    const fps = parseInt($("animation-fps").value, 10);
-    const requested = Math.min(parseInt($("clip-seconds").value, 10), ANIM.MAX_VIDEO_SECONDS);
+    const requested = Math.min(job.seconds, ANIM.MAX_VIDEO_SECONDS);
     const duration = Math.min(opened.video.duration, requested);
-    const count = Math.max(1, Math.min(animationFrameBudget(), Math.ceil(duration * fps)));
+    const count = Math.max(1, Math.min(job.maxFrames, Math.ceil(duration * job.fps)));
+    const dimensions = videoFrameDimensions(opened.video, ANIM.MAX_DIM);
+    animationLayout(job, dimensions.width, dimensions.height, count);
     const delayMs = Math.round(1000 * duration / count);
     const frames = [];
     for (let i = 0; i < count; i++) {
       if (animState.abort) throw new Error("aborted");
       const time = Math.min(opened.video.duration - 0.001, i * duration / count);
       await seekVideo(opened.video, Math.max(0, time));
-      const canvas = videoFrameCanvas(opened.video, ANIM.MAX_DIM);
+      const canvas = videoFrameCanvas(opened.video, dimensions);
       const image = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+      canvas.width = canvas.height = 0;
       frames.push({ data: image.data, width: image.width, height: image.height, delayMs });
       showLoading(true, `Reading video frame ${i + 1}/${count}…`, Math.round(35 * (i + 1) / count));
       await nextFrame();
@@ -2489,97 +2637,91 @@ async function framesFromVideo(file) {
   }
 }
 
-function subsampleFrames(frames, cap) {
-  if (frames.length <= cap) return {
-    frames,
-    notice: frames.truncated ? `Source limited to ${frames.length} decoded frames by memory or frame budget` : "",
-  };
-  const out = [];
-  const step = frames.length / cap;
-  for (let i = 0; i < cap; i++) out.push(frames[Math.floor(i * step)]);
-  return { frames: out, notice: `Trimmed ${frames.length}→${cap} frames to fit memory` };
-}
-
-function normalizeFrameSize(frames, w0, h0) {
-  return frames.map(fr => {
-    if (fr.width === w0 && fr.height === h0) return fr;
-    const tmp = document.createElement("canvas");
-    tmp.width = fr.width; tmp.height = fr.height;
-    tmp.getContext("2d").putImageData(new ImageData(fr.data, fr.width, fr.height), 0, 0);
-    const c = document.createElement("canvas");
-    c.width = w0; c.height = h0;
-    const cx = c.getContext("2d");
-    cx.drawImage(tmp, 0, 0, w0, h0);
-    return { data: cx.getImageData(0, 0, w0, h0).data, width: w0, height: h0, delayMs: fr.delayMs };
-  });
-}
-
-async function runAnimatedPipeline(source, options) {
-  options = options || {};
-  const mode = state.mode;
+async function runAnimatedPipeline(source, job, floorMs) {
+  const { mode } = job.state;
   if (!ANIM.MODES.includes(mode)) throw new Error("Animation is not available for " + mode + " mode");
-  const sub = subsampleFrames(source.frames, animationFrameBudget());
-  animState.notice = sub.notice;
+  const frameCount = source.frames.length;
+  const { width, height, columns, rows } = animationLayout(job, source.width, source.height, frameCount);
+  const result = {
+    width, height, columns, rows, frameCount, mode, fps: job.fps,
+    notice: source.truncated && job.source.kind === "gif"
+      ? `Source limited to ${frameCount} decoded frames by memory or frame budget` : "",
+  };
+  const cv = document.createElement("canvas");
+  const ensureCanvas = (w, h) => {
+    if (w !== width || h !== height) throw new Error("Unexpected animation frame size");
+    cv.width = w;
+    cv.height = h;
+    return cv;
+  };
+  if (job.kind === "sheet") {
+    result.sheet = document.createElement("canvas");
+    result.sheet.width = width * columns;
+    result.sheet.height = height * rows;
+  }
   const captured = [];
-  state.briteAnimating = true;
   try {
-    for (let i = 0; i < sub.frames.length; i++) {
-      if (animState.abort || (options.signal && options.signal.aborted)) throw new Error("aborted");
-      const f = sub.frames[i];
-      const imgData = frameToScaledImageData(f, ANIM.MAX_DIM);
-      state.imageData = imgData;
-      state.width = imgData.width;
-      state.height = imgData.height;
-      await runMode(mode);
-      const cv = $("canvas-area").querySelector("canvas");
-      const shot = cv.getContext("2d").getImageData(0, 0, cv.width, cv.height);
-      captured.push({ data: shot.data, width: cv.width, height: cv.height, delayMs: f.delayMs || Math.round(1000 / (options.fps || 12)) });
+    for (let i = 0; i < frameCount; i++) {
+      if (animState.abort) throw new Error("aborted");
+      const f = source.frames[i];
+      const imageData = new ImageData(f.data, f.width, f.height);
+      const state = { ...job.state, imageData, width: f.width, height: f.height };
+      await runMode(mode, { ...job, state, ensureCanvas });
+      if (animState.abort) throw new Error("aborted");
+      if (result.sheet) {
+        result.sheet.getContext("2d").drawImage(cv, (i % columns) * width, Math.floor(i / columns) * height);
+      } else {
+        const shot = cv.getContext("2d").getImageData(0, 0, width, height);
+        captured.push({ data: shot.data, width, height, delayMs: f.delayMs || Math.round(1000 / job.fps) });
+      }
       f.data = null;
-      showLoading(true, `Jankifying frame ${i + 1}/${sub.frames.length}…`, Math.round(38 + 50 * (i + 1) / sub.frames.length));
+      showLoading(true, `Jankifying frame ${i + 1}/${frameCount}…`, Math.round(38 + 50 * (i + 1) / frameCount));
       await nextFrame();
     }
+    if (animState.abort) throw new Error("aborted");
+  } catch (err) {
+    if (result.sheet) result.sheet.width = result.sheet.height = 0;
+    throw err;
   } finally {
-    state.briteAnimating = false;
+    cv.width = cv.height = 0;
   }
-  const w0 = captured[0].width, h0 = captured[0].height;
-  const norm = normalizeFrameSize(captured, w0, h0);
-  let floor = options.floorMs ?? ANIM.DELAY_FLOOR_SAFE_MS;
-  let out = clampDelays(norm, floor);
-  let guard = 0;
-  let effectiveDelay = Math.max(1, Math.min(...out.map(frame => frame.delayMs || 1)));
-  while (analyzeFlash(out, 1000 / effectiveDelay).maxFlashesPerSec > 3 && guard < 6) {
-    floor = Math.round(Math.max(floor, effectiveDelay) * 1.5);
-    out = clampDelays(norm, floor);
-    effectiveDelay = Math.max(1, Math.min(...out.map(frame => frame.delayMs || 1)));
-    guard++;
+  if (result.sheet) return result;
+  // GIF palette selection and flash analysis need the complete bounded sequence.
+  let out = clampDelays(captured, floorMs);
+  const effectiveDelay = Math.min(...out.map(frame => frame.delayMs));
+  if (effectiveDelay < ANIM.DELAY_FLOOR_SAFE_MS &&
+      analyzeFlash(out, 1000 / effectiveDelay).maxFlashesPerSec > 3) {
+    out = clampDelays(out, ANIM.DELAY_FLOOR_SAFE_MS);
   }
-  let gifBytes = null;
-  if (options.encodeGif !== false) {
+  if (job.kind === "gif") {
     showLoading(true, `Encoding ${out.length} GIF frames…`, 92);
     await nextFrame();
-    gifBytes = encodeGif({ width: w0, height: h0, frames: out, loop: 0 });
+    if (animState.abort) throw new Error("aborted");
+    captured.length = 0;
+    result.gifBytes = encodeGif({ width, height, frames: out, loop: 0, releaseFrames: true });
+  } else {
+    result.frames = out;
   }
-  animState.lastGif = gifBytes;
-  state.lastAnimationFrames = out;
-  return { gifBytes, frames: out, frameCount: out.length, width: w0, height: h0, delayMs: out[0].delayMs, notice: animState.notice };
+  return result;
 }
 
 // -----------------------------------------------------------------------------
 // Pipeline
 // -----------------------------------------------------------------------------
-async function runMode(mode) {
+async function runMode(mode, render = { state, $, ensureCanvas }) {
   if (mode === "polygon") await pipelinePolygon();
   else if (mode === "voronoi") await pipelineVoronoi();
-  else if (mode === "emoji") await pipelineEmoji();
-  else if (mode === "ascii") await pipelineAscii();
-  else if (mode === "pixel") await pipelinePixel();
-  else if (mode === "brite") await pipelineBrite();
-  else if (mode === "hatch") await pipelineHatch();
-  else if (mode === "rough") await pipelineRough();
+  else if (mode === "emoji") await pipelineEmoji(render);
+  else if (mode === "ascii") await pipelineAscii(render);
+  else if (mode === "pixel") await pipelinePixel(render);
+  else if (mode === "brite") await pipelineBrite(render);
+  else if (mode === "hatch") await pipelineHatch(render);
+  else if (mode === "rough") await pipelineRough(render);
 }
 
 async function runPipeline() {
   if (!sourceImage) return;
+  if (animState.active) { animState.previewPending = true; return; }
   if (state.renderPending) return;
   state.renderPending = true;
   try {
@@ -2660,7 +2802,7 @@ async function pipelineVoronoi() {
   renderVoronoi(canvas, cells, { stroke: getStrokeOpts() });
 }
 
-async function pipelineEmoji() {
+async function pipelineEmoji({ state, $, ensureCanvas }) {
   showLoading(true, "Building emoji palette…", 8); await nextFrame();
   const palette = buildEmojiPalette();
   if (palette.length === 0) throw new Error("Emoji font produced no usable glyphs.");
@@ -2720,10 +2862,10 @@ async function pipelineEmoji() {
   renderEmoji(canvas, grid, scale, font, bg);
 }
 
-async function pipelineAscii() {
+async function pipelineAscii({ state, $, ensureCanvas, asciiColor }) {
   showLoading(true, "Sampling brightness…", 20); await nextFrame();
   const cell = parseInt($("ascii-cell").value, 10);
-  const useColor = document.querySelector('input[name="ascii-color"]:checked').value === "source";
+  const useColor = (asciiColor ?? document.querySelector('input[name="ascii-color"]:checked').value) === "source";
   const custom = $("ascii-ramp-custom").value;
   const ramp = custom.length > 0 ? custom : $("ascii-ramp").value;
   const fg = $("ascii-fg").value;
@@ -2757,7 +2899,7 @@ async function pipelineAscii() {
   renderAscii(canvas, grid, cell, fg, bg, useColor);
 }
 
-async function pipelinePixel() {
+async function pipelinePixel({ state, $, ensureCanvas }) {
   showLoading(true, "Downsampling…", 25); await nextFrame();
   const gridSize = parseInt($("pixel-grid").value, 10);
   const displayPx = parseInt($("pixel-display").value, 10);
@@ -2766,10 +2908,7 @@ async function pipelinePixel() {
   const gridLines = $("pixel-grid-lines").checked;
   const bg = $("bg-enabled").checked ? $("bg-color").value : null;
 
-  const aspect = state.width / state.height;
-  let cols, rows;
-  if (aspect >= 1) { cols = gridSize; rows = Math.max(1, Math.round(gridSize / aspect)); }
-  else             { rows = gridSize; cols = Math.max(1, Math.round(gridSize * aspect)); }
+  const [cols, rows] = pixelDimensions(state.width, state.height, gridSize);
 
   const data = state.imageData.data;
   const W = state.width, H = state.height;
@@ -2803,7 +2942,7 @@ async function pipelinePixel() {
   renderPixel(canvas, grid, displayPx, bg, gridLines, skipAlpha);
 }
 
-async function pipelineBrite() {
+async function pipelineBrite({ state, $, ensureCanvas }) {
   showLoading(true, "Laying out pegboard…", 20); await nextFrame();
   const classic = $("brite-classic").checked;
   const glowPct = parseInt($("brite-glow").value, 10);
@@ -2874,13 +3013,13 @@ async function pipelineBrite() {
   state.briteGrid = { cols, rows, pegSize, pitch, cells };
   showLoading(true, "Lighting the bulb…", 94); await nextFrame();
   const canvas = ensureCanvas(outW, outH);
-  renderBrite(canvas, state.briteGrid, glowPct);
+  renderBrite(canvas, state.briteGrid, glowPct, state.briteAnimating);
 }
 
-async function pipelineHatch() {
+async function pipelineHatch({ state, $, ensureCanvas }) {
   showLoading(true, "Reading tones…", 25); await nextFrame();
   const dark = lumaDarknessBuffer(state.imageData);
-  const p = getHatchParams();
+  const p = getHatchParams($);
   showLoading(true, "Drawing strokes…", 60); await nextFrame();
   const rng = makeRng(state.seed);
   const segs = computeHatch(dark, state.width, state.height, p, rng);
@@ -2891,9 +3030,9 @@ async function pipelineHatch() {
   renderHatch(canvas, segs, p, state.imageData);
 }
 
-async function pipelineRough() {
+async function pipelineRough({ state, $, ensureCanvas }) {
   showLoading(true, "Sampling cells…", 30); await nextFrame();
-  const p = getRoughParams();
+  const p = getRoughParams($);
   const W = state.width, H = state.height;
   const cell = Math.max(1, p.cell);
   const cols = Math.max(1, Math.floor(W / cell));
@@ -2914,7 +3053,7 @@ async function pipelineRough() {
   state.roughMeta = { W, H, cols, rows };
   showLoading(true, "Sketching…", 70); await nextFrame();
   const canvas = ensureCanvas(W, H);
-  renderRough(canvas, cells, p);
+  renderRough(canvas, cells, p, state.seed);
 }
 
 // -----------------------------------------------------------------------------
@@ -3372,7 +3511,24 @@ function fileLooksLikeVideo(file) {
 }
 
 async function handleIncomingFile(file) {
-  if (!file) return;
+  if (!file || animState.active) return;
+  animState.pendingFile = file;
+  if (animState.importing) return;
+  animState.importing = true;
+  updateAnimAvailability();
+  try {
+    while (animState.pendingFile) {
+      const next = animState.pendingFile;
+      animState.pendingFile = null;
+      await importFile(next);
+    }
+  } finally {
+    animState.importing = false;
+    updateAnimAvailability();
+  }
+}
+
+async function importFile(file) {
   const size = file.size >= 1_048_576
     ? `${(file.size / 1_048_576).toFixed(1)} MB`
     : `${Math.max(1, Math.round(file.size / 1024))} KB`;
@@ -3389,16 +3545,14 @@ async function handleIncomingFile(file) {
       const base = String(file.name || "jankify-source").replace(/\.gif$/i, "") || "jankify-source";
       sourceFile = new File([file], base + ".gif", { type: "image/gif" });
     }
-    state.sourceAnimation = isVideo
+    const animation = isVideo
       ? { kind: "video", file: sourceFile }
       : isGif ? { kind: "gif", file: sourceFile } : null;
-    state.lastGifBytes = null;
-    state.lastAnimationFrames = null;
     showLoading(true, isVideo ? "Reading video preview…" : isGif ? "Reading GIF preview…" : "Decoding image…", 8);
     sourceImage = isVideo ? await previewFromVideo(sourceFile) : await loadImageFile(sourceFile);
+    state.sourceAnimation = animation;
     state.seed = Date.now();
     await runPipeline();
-    updateAnimAvailability();
   } catch (err) {
     console.error(err);
     showLoading(false);
@@ -3421,7 +3575,7 @@ function updateAnimAvailability() {
   const canRecord = typeof MediaRecorder !== "undefined" && !!HTMLCanvasElement.prototype.captureStream;
   for (const btn of buttons) {
     btn.hidden = !hasAnimation || (btn.id === "make-video" && !canRecord);
-    btn.disabled = !(hasAnimation && supported && !reducedMotion?.matches);
+    btn.disabled = animState.active || animState.importing || !(hasAnimation && supported && !reducedMotion?.matches);
   }
   if (guide) guide.hidden = !hasAnimation;
   if ($("clip-seconds-control")) $("clip-seconds-control").hidden = !hasAnimation;
@@ -3483,32 +3637,16 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 2500);
 }
 
-async function sourceAnimationFrames() {
-  if (!state.sourceAnimation) throw new Error("Add a GIF or video first");
-  return state.sourceAnimation.kind === "video"
-    ? framesFromVideo(state.sourceAnimation.file)
-    : framesFromGif(state.sourceAnimation.file);
-}
-
 async function downloadSpriteSheet(result) {
   showLoading(true, "Packing sprite sheet…", 94);
   await nextFrame();
-  const columns = Math.min(result.frameCount, parseInt($("sheet-columns").value, 10));
-  const rows = Math.ceil(result.frameCount / columns);
-  const canvas = document.createElement("canvas");
-  canvas.width = result.width * columns;
-  canvas.height = result.height * rows;
-  if (canvas.width > 8192 || canvas.height > 8192) {
-    throw new Error(`Sprite sheet would be ${canvas.width}×${canvas.height}px. Lower sheet columns or working size.`);
-  }
-  const ctx = canvas.getContext("2d");
-  result.frames.forEach((frame, i) => {
-    ctx.putImageData(new ImageData(frame.data, frame.width, frame.height), (i % columns) * result.width, Math.floor(i / columns) * result.height);
-  });
-  const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+  if (animState.abort) throw new Error("aborted");
+  const { sheet, columns, rows } = result;
+  const blob = await new Promise(resolve => sheet.toBlob(resolve, "image/png"));
+  if (animState.abort) throw new Error("aborted");
   if (!blob) throw new Error("Could not encode the sprite sheet");
-  downloadBlob(blob, `jankify-${state.mode}-${result.frameCount}f-${columns}x${rows}.png`);
-  return `${columns}×${rows} sheet · ${canvas.width}×${canvas.height}px`;
+  await downloadBlob(blob, `jankify-${result.mode}-${result.frameCount}f-${columns}x${rows}.png`);
+  return `${columns}×${rows} sheet · ${sheet.width}×${sheet.height}px`;
 }
 
 function supportedVideoMime() {
@@ -3525,51 +3663,77 @@ async function downloadProcessedVideo(result) {
   canvas.width = result.width;
   canvas.height = result.height;
   const ctx = canvas.getContext("2d");
-  const fps = parseInt($("animation-fps").value, 10);
-  const stream = canvas.captureStream(fps);
+  const stream = canvas.captureStream(result.fps);
   const mimeType = supportedVideoMime();
-  const recorder = new MediaRecorder(stream, mimeType ? { mimeType, videoBitsPerSecond: 6_000_000 } : undefined);
   const chunks = [];
-  recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
-  const stopped = new Promise((resolve, reject) => {
-    recorder.onstop = resolve;
-    recorder.onerror = event => reject(event.error || new Error("Video recording failed"));
-  });
-  recorder.start();
-  const track = stream.getVideoTracks()[0];
-  for (let i = 0; i < result.frames.length; i++) {
-    if (animState.abort) { recorder.stop(); throw new Error("aborted"); }
-    const frame = result.frames[i];
-    ctx.putImageData(new ImageData(frame.data, frame.width, frame.height), 0, 0);
-    if (track && typeof track.requestFrame === "function") track.requestFrame();
-    showLoading(true, `Recording video frame ${i + 1}/${result.frames.length}…`, Math.round(90 + 9 * (i + 1) / result.frames.length));
-    await new Promise(resolve => setTimeout(resolve, Math.max(20, frame.delayMs)));
+  let recorder;
+  try {
+    recorder = new MediaRecorder(stream, mimeType ? { mimeType, videoBitsPerSecond: 6_000_000 } : undefined);
+    recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+    let failure;
+    const stopped = new Promise(resolve => {
+      recorder.onstop = resolve;
+      recorder.onerror = event => {
+        failure = event.error || new Error("Video recording failed");
+        animState.wake?.();
+        resolve();
+      };
+    });
+    recorder.start();
+    const track = stream.getVideoTracks()[0];
+    for (let i = 0; i < result.frames.length; i++) {
+      if (animState.abort) throw new Error("aborted");
+      const frame = result.frames[i];
+      ctx.putImageData(new ImageData(frame.data, frame.width, frame.height), 0, 0);
+      frame.data = null;
+      if (track && typeof track.requestFrame === "function") track.requestFrame();
+      showLoading(true, `Recording video frame ${i + 1}/${result.frames.length}…`, Math.round(90 + 9 * (i + 1) / result.frames.length));
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, Math.max(20, frame.delayMs));
+        animState.wake = () => { clearTimeout(timer); resolve(); };
+      });
+      if (failure) throw failure;
+    }
+    recorder.stop();
+    await stopped;
+    if (failure) throw failure;
+    if (animState.abort) throw new Error("aborted");
+  } finally {
+    animState.wake = null;
+    if (recorder && recorder.state !== "inactive") recorder.stop();
+    stream.getTracks().forEach(track => track.stop());
+    canvas.width = canvas.height = 0;
   }
-  recorder.stop();
-  await stopped;
-  stream.getTracks().forEach(track => track.stop());
   const actualType = recorder.mimeType || mimeType || "video/webm";
   const ext = actualType.includes("mp4") ? "mp4" : "webm";
-  downloadBlob(new Blob(chunks, { type: actualType }), `jankify-${state.mode}-${result.frameCount}f.${ext}`);
+  await downloadBlob(new Blob(chunks, { type: actualType }), `jankify-${result.mode}-${result.frameCount}f.${ext}`);
   return `${ext.toUpperCase()} · ${result.frameCount} frames · ${result.width}×${result.height}px`;
 }
 
 async function exportAnimation(kind) {
-  if (!state.sourceAnimation || reducedMotion?.matches) return;
-  const floorMs = await gifWarningGate();
-  if (floorMs == null) return;
+  if (animState.active || animState.importing || !state.sourceAnimation || reducedMotion?.matches) return;
+  const job = animationJob(kind);
+  const controls = [...document.querySelectorAll("aside, #mode, #reseed-btn, #random-btn, #upload-btn, #file-input")]
+    .filter(el => !el.inert);
+  animState.active = true;
   animState.abort = false;
-  ["make-gif", "make-sheet", "make-video"].forEach(id => { if ($(id)) $(id).disabled = true; });
-  $("cancel-anim").hidden = false;
-  showLoading(true, state.sourceAnimation.kind === "video" ? "Reading video…" : "Reading GIF…", 0);
+  let result;
   try {
-    const src = await sourceAnimationFrames();
-    const result = await runAnimatedPipeline(src, { floorMs, encodeGif: kind === "gif" });
+    controls.forEach(el => { el.inert = true; });
+    updateAnimAvailability();
+    const floorMs = await gifWarningGate();
+    if (floorMs == null || reducedMotion?.matches) return;
+    while (state.renderPending) await nextFrame();
+    $("cancel-anim").hidden = false;
+    showLoading(true, job.source.kind === "video" ? "Reading video…" : "Reading GIF…", 0);
+    const src = job.source.kind === "video"
+      ? await framesFromVideo(job.source.file, job)
+      : await framesFromGif(job.source.file, job);
+    result = await runAnimatedPipeline(src, job, floorMs);
     let note;
     if (kind === "gif") {
       showLoading(true, "Preparing GIF download…", 99);
-      state.lastGifBytes = result.gifBytes;
-      triggerGifDownload(result.gifBytes);
+      await triggerGifDownload(result.gifBytes);
       note = `GIF ready · ${result.frameCount} frames · ${result.width}×${result.height}px`;
     } else if (kind === "sheet") {
       note = `Sprite sheet ready · ${await downloadSpriteSheet(result)}`;
@@ -3582,17 +3746,26 @@ async function exportAnimation(kind) {
   } catch (err) {
     if (err.message !== "aborted") { console.error(err); alert("Could not make animation asset: " + err.message); }
   } finally {
+    if (result?.sheet) result.sheet.width = result.sheet.height = 0;
+    if (result?.frames) result.frames.length = 0;
     $("cancel-anim").hidden = true;
-    showLoading(false);
+    if (!state.renderPending) showLoading(false);
+    animState.active = false;
+    controls.forEach(el => { el.inert = false; });
     updateAnimAvailability();
-    if (sourceImage) await runPipeline();
+    if (animState.previewPending) {
+      animState.previewPending = false;
+      await runPipeline();
+    } else if (result) {
+      updateStatus();
+    }
   }
 }
 
 $("make-gif").addEventListener("click", () => exportAnimation("gif"));
 $("make-sheet").addEventListener("click", () => exportAnimation("sheet"));
 $("make-video").addEventListener("click", () => exportAnimation("video"));
-$("cancel-anim").addEventListener("click", () => { animState.abort = true; });
+$("cancel-anim").addEventListener("click", () => { animState.abort = true; animState.wake?.(); });
 $("gif-warning-safe")?.addEventListener("click", () => { gifAck = ANIM.DELAY_FLOOR_SAFE_MS; closeGifWarning(gifAck); });
 $("gif-warning-fast")?.addEventListener("click", () => { gifAck = 0; closeGifWarning(gifAck); });
 $("gif-warning-cancel")?.addEventListener("click", () => closeGifWarning(null));

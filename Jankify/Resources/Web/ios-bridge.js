@@ -37,15 +37,30 @@
     return imageSignatures.find(signature => signature.matches(bytes)) || null;
   }
 
-  window.jankifyReceiveImage = async (base64, mimeType) => {
-    const binary = atob(base64);
+  let incoming = null;
+  window.jankifyReceiveChunk = async (binary, mimeType, offset, total) => {
+    if (binary === null) { incoming = null; return; }
+    if (offset === 0) incoming = { parts: [], length: 0 };
+    if (!incoming || offset !== incoming.length || offset + binary.length > total) {
+      incoming = null;
+      throw new Error("Invalid media chunk");
+    }
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-    const sniffed = sniffImageType(bytes);
+    if (offset === 0) incoming.sniffed = sniffImageType(bytes);
+    incoming.parts.push(new Blob([bytes]));
+    incoming.length += bytes.length;
+    if (incoming.length < total) return;
+    const { parts, sniffed } = incoming;
+    incoming = null;
     const type = sniffed?.mimeType || mimeType || "application/octet-stream";
     const filename = sniffed ? `jankify-source.${sniffed.extension}` : "jankify-source";
-    const file = new File([bytes], filename, { type });
-    await handleIncomingFile(file);
+    await handleIncomingFile(new File(parts, filename, { type }));
+  };
+
+  window.jankifyReceiveImage = (base64, mimeType) => {
+    const binary = atob(base64);
+    return window.jankifyReceiveChunk(binary, mimeType, 0, binary.length);
   };
 
   const blobBase64 = blob => new Promise((resolve, reject) => {

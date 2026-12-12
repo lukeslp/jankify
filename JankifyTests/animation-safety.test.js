@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const { loadFunctions } = require("./helpers/load-functions.js");
 
-const anim = loadFunctions(["frameLuma", "analyzeFlash", "clampDelays"]);
+const anim = loadFunctions(["wholeFrameFlashes", "analyzeFlash", "clampDelays"]);
 
 const solid = v => ({ data: new Uint8ClampedArray([v, v, v, 255]), width: 1, height: 1, delayMs: 100 });
 
@@ -63,4 +63,26 @@ test("analyzeFlash flags a 4 Hz strobe", () => {
   const frames = [solid(0), solid(255)];
   const res = anim.analyzeFlash(frames, 8);
   assert.ok(res.maxFlashesPerSec > 3, "a 4 Hz strobe exceeds WCAG 2.3.1, got " + res.maxFlashesPerSec);
+});
+
+test("opposing regions count even when their average luminance is constant", () => {
+  const halves = (left, right) => ({
+    width: 2, height: 1, data: new Uint8ClampedArray([...left, 255, ...right, 255]),
+  });
+  for (const [a, b] of [[[0, 0, 0], [255, 255, 255]], [[255, 0, 0], [0, 148, 0]]]) {
+    assert.ok(anim.analyzeFlash([halves(a, b), halves(b, a)], 12).maxFlashesPerSec > 3);
+  }
+});
+
+test("flash analysis accounts for affected area and fails closed on missing data", () => {
+  const row = v => ({ width: 5, height: 1, data: new Uint8ClampedArray([...solid(v).data, ...new Array(16).fill(255)]) });
+  assert.equal(anim.analyzeFlash([row(0), row(255)], 12).maxFlashesPerSec, 0);
+  assert.ok(anim.analyzeFlash([row(0), solid(255)], 12).maxFlashesPerSec > 3);
+});
+
+test("whole-frame luminance catches a white strobe covering one fifth of a black frame", () => {
+  const frames = [0, 255].map(v => ({
+    width: 5, height: 1, data: new Uint8ClampedArray([...solid(v).data, ...Array(4).fill([...solid(0).data]).flat()]),
+  }));
+  assert.equal(anim.analyzeFlash(frames, 12).maxFlashesPerSec, 6);
 });

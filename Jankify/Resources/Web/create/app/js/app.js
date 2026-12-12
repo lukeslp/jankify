@@ -132,6 +132,35 @@ function renderRail() {
   }
 }
 
+function validControl(def, value) {
+  if (def.type === "checkbox") return typeof value === "boolean";
+  if (def.type === "select") return def.options.some((opt) => opt.value === value);
+  if (def.type === "color") return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
+  return Number.isFinite(value) && value >= def.min && value <= def.max
+    && (def.step < 1 || Number.isInteger(value));
+}
+
+function validSeed(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function recipeState(mode, params) {
+  const state = mode.defaults();
+  if (!params) return state;
+  const keys = RECIPE_KEYS[mode.id];
+  const defs = mode.controls(state);
+  // Palette seeds and the legacy embed flag have no visible controls.
+  if (keys.includes("pal") && validSeed(params.pal)) state.pal = params.pal;
+  if (keys.includes("embed")) defs.push({ type: "checkbox", key: "embed" });
+  for (const def of defs) {
+    if (!keys.includes(def.key)) continue;
+    let value = params[def.key];
+    if (def.type === "checkbox" && (value === 0 || value === 1)) value = !!value;
+    if (def.key === "seed" ? validSeed(value) : validControl(def, value)) state[def.key] = value;
+  }
+  return state;
+}
+
 function buildControls() {
   const host = els.controls;
   host.innerHTML = "";
@@ -146,6 +175,10 @@ function buildControls() {
 
     let input;
     const apply = (val, debounce = false) => {
+      if (!validControl(def, val)) {
+        input.value = store.state[def.key];
+        return;
+      }
       store.state[def.key] = val;
       if (def.key === "seed") els.seed.value = store.state.seed;
       if (debounce) scheduleGenerate();
@@ -196,7 +229,7 @@ function buildControls() {
       if (def.max != null) input.max = def.max;
       if (def.step != null) input.step = def.step;
       input.value = store.state[def.key];
-      input.addEventListener("change", () => apply(Number(input.value)));
+      input.addEventListener("change", () => apply(input.valueAsNumber));
     }
     row.appendChild(input);
     host.appendChild(row);
@@ -350,15 +383,7 @@ function activate(id, { fromHash = false, params = null } = {}) {
   if (store.mode?.unmount) store.mode.unmount();
   store.modeId = mode.id;
   store.mode = mode;
-  store.state = { ...mode.defaults(), ...(params || {}) };
-  // coerce known booleans from hash params
-  const defs = mode.defaults();
-  for (const k of Object.keys(defs)) {
-    if (typeof defs[k] === "boolean") {
-      const v = store.state[k];
-      store.state[k] = v === true || v === "true" || v === 1 || v === "1";
-    }
-  }
+  store.state = recipeState(mode, params);
   if (!fromHash) writeHash(false);
   else if (!location.hash) history.replaceState(null, "", buildHash(mode.id, store.state));
   renderRail();
@@ -477,7 +502,11 @@ function boot() {
   els.btnExport.addEventListener("click", exportPng);
   if (els.btnCopy) els.btnCopy.addEventListener("click", copyLink);
   els.seed.addEventListener("change", () => {
-    store.state.seed = Number(els.seed.value) || 0;
+    if (!validSeed(els.seed.valueAsNumber)) {
+      els.seed.value = store.state.seed;
+      return;
+    }
+    store.state.seed = els.seed.valueAsNumber;
     buildControls();
     generate();
   });
