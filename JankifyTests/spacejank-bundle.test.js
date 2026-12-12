@@ -176,3 +176,31 @@ test("bundled native adapters match the template the import script copies", () =
   assert.deepEqual(fs.readFileSync(path.join(iosRoot, "create/native-shell.js")), template);
   assert.deepEqual(fs.readFileSync(path.join(androidRoot, "create/native-shell.js")), template);
 });
+
+test("recipe and control validation bounds custom sprites before generation", async () => {
+  const { spritesMode } = await import("../create/app/js/modes/sprites.js");
+  const source = fs.readFileSync(path.join(iosRoot, "create/app/js/app.js"), "utf8");
+  const sandbox = {};
+  vm.runInNewContext(source.slice(source.indexOf("const RECIPE_KEYS"), source.indexOf("const els ="))
+    + source.slice(source.indexOf("function validControl"), source.indexOf("function buildControls")), sandbox);
+  const defaults = spritesMode.defaults();
+  const recipe = sandbox.recipeState(spritesMode, {
+    seed: 42, idea: "custom", size: 1e9, caSteps: Infinity, variants: 1.5,
+    colors: -1, scale: 12, bg: "red", outline: 0, unknown: true,
+  });
+  assert.deepEqual(recipe, { ...defaults, seed: 42, idea: "custom", scale: 12, outline: false });
+  assert.equal(sandbox.recipeState(spritesMode, { idea: "constructor" }).idea, defaults.idea);
+  const size = spritesMode.controls().find(d => d.key === "size");
+  assert.equal(sandbox.validControl(size, 64), true);
+  assert.equal(sandbox.validControl(size, 65), false);
+  const maximum = { ...recipe, size: 64, scale: 24, variants: 9 };
+  assert.deepEqual(sandbox.recipeState(spritesMode, maximum), maximum);
+  const { backgroundsMode } = await import("../create/app/js/modes/backgrounds.js");
+  for (const seed of [0, 2_000_000_001, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(sandbox.recipeState(spritesMode, { seed }).seed, seed);
+    assert.equal(sandbox.recipeState(backgroundsMode, { pal: seed }).pal, seed);
+  }
+  for (const seed of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(sandbox.validSeed(seed), false);
+  }
+});

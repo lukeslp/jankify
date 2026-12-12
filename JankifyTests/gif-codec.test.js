@@ -11,7 +11,7 @@ const codec = loadFunctions([
 test("lzw round-trips a small index stream", () => {
   const indices = Uint8Array.from([0, 1, 1, 2, 3, 3, 3, 0, 2, 1, 0, 0]);
   const compressed = codec.lzwEncode(indices, 2);
-  const back = codec.lzwDecode(compressed, 2);
+  const back = codec.lzwDecode(compressed, 2, indices.length);
   assert.deepStrictEqual(Array.from(back), Array.from(indices));
 });
 
@@ -19,13 +19,13 @@ test("lzw round-trips a 4096-symbol stream across code-size growth and reset", (
   const indices = new Uint8Array(4096);
   for (let i = 0; i < indices.length; i++) indices[i] = (i * 31) & 0xff;
   const compressed = codec.lzwEncode(indices, 8);
-  const back = codec.lzwDecode(compressed, 8);
+  const back = codec.lzwDecode(compressed, 8, indices.length);
   assert.deepStrictEqual(Array.from(back), Array.from(indices));
 });
 
 test("lzw round-trips a repetitive run (clear/EOI + dictionary fill)", () => {
   const indices = new Uint8Array(5000).fill(7);
-  const back = codec.lzwDecode(codec.lzwEncode(indices, 4), 4);
+  const back = codec.lzwDecode(codec.lzwEncode(indices, 4), 4, indices.length);
   assert.deepStrictEqual(Array.from(back), Array.from(indices));
 });
 
@@ -136,4 +136,50 @@ test("decodeGif reads an independently encoded original GIF fixture", () => {
   assert.strictEqual(decoded.frames[0].width, 48);
   assert.strictEqual(decoded.frames[0].height, 48);
   assert.strictEqual(decoded.frames[0].data.length, 48 * 48 * 4);
+});
+
+test("legacy 8×8 exports accept only a complete frame followed by the short end code", () => {
+  // Two solid frames from the original Jankify encoder, with four-bit EOI at the five-bit boundary.
+  const bytes = Buffer.from(
+    "R0lGODlhCAAIAPAAAAAAAP///yH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAACAAIAAACBoSPqcvtXQAh+QQACgAAACwAAAAACAAIAAACBoyPqcvtXQA7",
+    "base64"
+  );
+  const { frames } = codec.decodeGif(bytes);
+  assert.strictEqual(frames.length, 2);
+  for (const [i, frame] of frames.entries()) {
+    assert.strictEqual(frame.data.length, 8 * 8 * 4);
+    assert.ok(frame.data.every((v, p) => v === (p % 4 === 3 ? 255 : i * 255)));
+  }
+  const codes = bytes.slice(-8, -2);
+  assert.throws(() => codec.lzwDecode(codes, 2, 65), /Truncated GIF codes/);
+  codes[codes.length - 1] ^= 0x10;
+  assert.throws(() => codec.lzwDecode(codes, 2, 64), /Truncated GIF codes/);
+});
+
+test("decodeGif rejects truncated image and extension blocks after a complete frame", () => {
+  const frame = solidFrame(0, 0, 0, 100);
+  const bytes = codec.encodeGif({ width: 2, height: 2, frames: [frame, frame] });
+  for (const cut of [2, 3, 4]) {
+    assert.throws(() => codec.decodeGif(bytes.slice(0, -cut)), /truncated GIF/i);
+  }
+  for (const tail of [[0x21], [0x21, 0xfe, 3, 1], [0x21, 0xfe, 1, 1], [0x21, 0xf9, 4, 0, 0, 0, 0]]) {
+    const truncated = Uint8Array.from([...bytes.slice(0, -1), ...tail]);
+    assert.throws(() => codec.decodeGif(truncated), /truncated GIF/i);
+  }
+});
+
+test("decodeGif validates the frame rectangle, code size and exact output length", () => {
+  const bytes = codec.encodeGif({ width: 2, height: 2, frames: [solidFrame(0, 0, 0, 100)] });
+  const descriptor = bytes.indexOf(0x2c);
+  for (const [offset, value, error] of [
+    [1, 1, /rectangle/], [5, 0, /rectangle/], [7, 3, /rectangle/],
+    [10, 1, /code size/], [10, 31, /code size/], [5, 1, /Excess/],
+  ]) {
+    const invalid = bytes.slice();
+    invalid[descriptor + offset] = value;
+    assert.throws(() => codec.decodeGif(invalid), error);
+  }
+  // Three-bit codes: clear, literal zero, invalid dictionary index 7 (next is 6).
+  assert.throws(() => codec.lzwDecode(Uint8Array.of(0xc4, 1), 2, 4), /dictionary/);
+  assert.throws(() => codec.lzwDecode(codec.lzwEncode([1], 2), 2, 2), /Incomplete/);
 });

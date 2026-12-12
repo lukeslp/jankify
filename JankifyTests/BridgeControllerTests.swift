@@ -67,6 +67,25 @@ final class BridgeControllerTests: XCTestCase {
         XCTAssertFalse(controller.isPhotoPickerPresented)
     }
 
+    func testPickedMediaKeepsFileOpenAndAllowsImportsAboveExportLimit() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("clip.mp4")
+        try Data([1, 2, 3]).write(to: url)
+        let media = try PickedMedia(url: url)
+        defer { try? media.handle.close() }
+        try FileManager.default.removeItem(at: url)
+        XCTAssertEqual(try media.handle.read(upToCount: 3), Data([1, 2, 3]))
+
+        try Data().write(to: url)
+        let file = try FileHandle(forWritingTo: url)
+        try file.truncate(atOffset: UInt64(ExportPayload.maximumDecodedBytes + 1))
+        try file.close()
+        let largeMedia = try PickedMedia(url: url)
+        defer { try? largeMedia.handle.close() }
+        XCTAssertEqual(largeMedia.size, ExportPayload.maximumDecodedBytes + 1)
+    }
+
     func testSniffedMIMETypeDetectsSupportedImageMagic() {
         let gif89a = Data([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x00])
         let gif87a = Data([0x47, 0x49, 0x46, 0x38, 0x37, 0x61, 0x00])
