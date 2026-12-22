@@ -1,3 +1,4 @@
+import CoreTransferable
 import Foundation
 import PhotosUI
 import SwiftUI
@@ -7,6 +8,28 @@ import WebKit
 struct ShareItem: Identifiable {
     let id = UUID()
     let url: URL
+}
+
+struct PickedMedia: Transferable {
+    let handle: FileHandle
+    let size: Int
+    let mimeType: String?
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { try PickedMedia(url: $0.file) }
+        FileRepresentation(importedContentType: .movie) { try PickedMedia(url: $0.file) }
+    }
+
+    init(url: URL) throws {
+        // Open while the provider URL is valid. The descriptor survives removal of the temporary path.
+        let file = try FileHandle(forReadingFrom: url)
+        let length = try file.seekToEnd()
+        guard length > 0 else { throw BridgeControllerError.mediaDataUnavailable }
+        try file.seek(toOffset: 0)
+        handle = file
+        size = Int(length)
+        mimeType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+    }
 }
 
 @MainActor
@@ -40,22 +63,65 @@ final class BridgeController: ObservableObject {
         }
     }
 
+    private var importing = false
+    private var pendingMedia: PhotosPickerItem?
+
     func importMedia(_ item: PhotosPickerItem?) async {
         guard let item else { return }
+        pendingMedia = item
+        guard !importing else { return }
+        importing = true
+        defer { importing = false }
+        while let next = pendingMedia {
+            pendingMedia = nil
+            await loadMedia(next)
+        }
+    }
+
+    private func loadMedia(_ item: PhotosPickerItem) async {
         do {
-            guard let data = try await item.loadTransferable(type: Data.self) else {
+            guard let media = try await item.loadTransferable(type: PickedMedia.self) else {
                 throw BridgeControllerError.mediaDataUnavailable
             }
-            let declared = item.supportedContentTypes
-                .compactMap(\.preferredMIMEType)
-                .first
-            let mimeType = Self.sniffedMIMEType(for: data) ?? declared ?? "image/jpeg"
-            guard Self.isSupportedImportMIMEType(mimeType) else {
-                throw BridgeControllerError.unsupportedMediaType
-            }
-            try await sendMedia(data, mimeType: mimeType)
+            defer { try? media.handle.close() }
+            let declared = item.supportedContentTypes.compactMap(\.preferredMIMEType).first
+            try await sendMedia(media, fallback: declared)
         } catch {
             errorMessage = "Could not load that photo or video."
+        }
+    }
+
+    func sendMedia(_ media: PickedMedia, fallback: String?) async throws {
+        guard let webView else { throw BridgeControllerError.webViewUnavailable }
+        var offset = 0
+        var mimeType = media.mimeType ?? fallback ?? "image/jpeg"
+        do {
+            while offset < media.size {
+                let count = min(256 * 1_024, media.size - offset)
+                guard let data = try media.handle.read(upToCount: count), !data.isEmpty else {
+                    throw BridgeControllerError.mediaDataUnavailable
+                }
+                if offset == 0 {
+                    mimeType = Self.sniffedMIMEType(for: data) ?? mimeType
+                    guard Self.isSupportedImportMIMEType(mimeType) else {
+                        throw BridgeControllerError.unsupportedMediaType
+                    }
+                }
+                // WKWebView accepts strings as arguments. Map each byte to one JS code unit.
+                let chunk = String(decoding: data.map { UInt16($0) }, as: UTF16.self)
+                _ = try await webView.callAsyncJavaScript(
+                    "return window.jankifyReceiveChunk(chunk, mimeType, offset, total)",
+                    arguments: ["chunk": chunk, "mimeType": mimeType, "offset": offset, "total": media.size],
+                    in: nil,
+                    contentWorld: .page
+                )
+                offset += data.count
+            }
+        } catch {
+            _ = try? await webView.callAsyncJavaScript(
+                "window.jankifyReceiveChunk(null)", arguments: [:], in: nil, contentWorld: .page
+            )
+            throw error
         }
     }
 
@@ -65,21 +131,6 @@ final class BridgeController: ObservableObject {
 
     static func sniffedMIMEType(for data: Data) -> String? {
         ImageMIMETypeSniffer.mimeType(for: data)
-    }
-
-    func sendMedia(_ data: Data, mimeType: String) async throws {
-        guard let webView else {
-            throw BridgeControllerError.webViewUnavailable
-        }
-        _ = try await webView.callAsyncJavaScript(
-            "window.jankifyReceiveImage(base64, mimeType)",
-            arguments: [
-                "base64": data.base64EncodedString(),
-                "mimeType": mimeType
-            ],
-            in: nil,
-            contentWorld: .page
-        )
     }
 
     func report(_ error: Error) {

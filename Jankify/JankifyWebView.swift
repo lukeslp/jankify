@@ -177,9 +177,9 @@ final class CaptureFixture {
                 let root = try BundleContent.webDirectoryURL(in: .main).standardizedFileURL
                 let file = root.appendingPathComponent(sample).standardizedFileURL
                 guard file.path.hasPrefix(root.path + "/") else { return }
-                let data = try Data(contentsOf: file)
-                let mimeType = ImageMIMETypeSniffer.mimeType(for: data) ?? "image/png"
-                try await controller.sendMedia(data, mimeType: mimeType)
+                let media = try PickedMedia(url: file)
+                defer { try? media.handle.close() }
+                try await controller.sendMedia(media, fallback: "image/png")
             }
             _ = try await webView.callAsyncJavaScript(
                 """

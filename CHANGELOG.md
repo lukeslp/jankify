@@ -16,6 +16,12 @@
 
 ### Fixed
 
+- GIF decoding now checks block lengths and bounds expansion. Animation
+  exports isolate their settings, check rendered frame memory before drawing
+  and detect flashes in regions that change in opposite directions.
+- Create validates shared recipes and typed values against each mode's controls.
+- The iOS picker reads media in chunks.
+
 - The flashing check before animated exports now follows the WCAG 2.3.1
   definition (a pair of opposing luminance changes, darker frame below 0.80).
 - The Random, Sheet and Video buttons show their icons in the iOS and Android
