@@ -1,6 +1,6 @@
 # Jankify
 
-[Browser app](https://jankify.app/) · [App Store](https://apps.apple.com/us/app/jankify-glitch-pixel-art/id6782693852) · [Android download](https://dr.eamer.dev/downloads/apps/jankify/)
+[Browser app](https://jankify.app/) · [iPhone and iPad beta on TestFlight](https://testflight.apple.com/join/SBV9ETYB) · [Android download](https://dr.eamer.dev/downloads/apps/jankify/)
 
 Jankify turns photos and short clips into pixel art, Lite Brite boards, ASCII, emoji mosaics, hatching, rough sketches, polygons, and Voronoi art. Its Create workspace generates seeded backgrounds, starscapes, planets, sprites, ships, effects, and explosions.
 
