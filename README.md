@@ -1,10 +1,10 @@
 # Jankify
 
-[Browser app](https://jankify.app/) · [iPhone and iPad beta on TestFlight](https://testflight.apple.com/join/SBV9ETYB) · [Android download](https://dr.eamer.dev/downloads/apps/jankify/)
+[Open Jankify at jankify.app](https://jankify.app/)
 
 Jankify turns photos and short clips into pixel art, Lite Brite boards, ASCII, emoji mosaics, hatching, rough sketches, polygons, and Voronoi art. Its Create workspace generates seeded backgrounds, starscapes, planets, sprites, ships, effects, and explosions.
 
-Image processing runs locally. The repository includes the browser app and offline iOS and Android shells.
+Image processing runs locally. The repository includes the browser app, which is the version I publish, and the source of the offline iOS and Android shells.
 
 ## Run in a browser
 

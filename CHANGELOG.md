@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Web only
+
+- Jankify is published at [jankify.app](https://jankify.app/) only since
+  December 23, 2026. The TestFlight and Android buttons are gone from the
+  page. The iOS and Android source stays here.
+
 ### Android 1.0.14 (21)
 
 - A licenses page for the bundled open-source code, linked from the controls.
