@@ -17,9 +17,10 @@ const bundledHtml = fs.readFileSync(
   "utf8"
 );
 
-test("Android bundle hides web-only store links before first paint", () => {
-  assert.match(bundledHtml, /html\[data-native\] #store-link/);
-  assert.match(bundledHtml, /html\[data-native\] #android-link/);
+test("The page offers no app downloads, on the web or in the bundle", () => {
+  for (const html of [bundledHtml, fs.readFileSync("index.html", "utf8")]) {
+    assert.doesNotMatch(html, /store-link|android-link|testflight\.apple\.com|downloads\/apps\/jankify/);
+  }
   assert.match(bundledHtml, /window\.JankifyAndroid/);
 });
 

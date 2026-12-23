@@ -72,8 +72,8 @@
 <script>
 // Native shell marker. Inside the iOS app the WKWebView exposes the
 // "jankify" message handler and inside the Android app the JankifyAndroid
-// bridge exists; both are present at document start. Mark <html> so CSS can
-// hide web-only store links before first paint.
+// bridge exists; both are present at document start. Mark <html> so the
+// native styles in offline.css apply before first paint.
 (function () {
   var native = '';
   try {
@@ -83,7 +83,6 @@
   if (native) document.documentElement.setAttribute('data-native', native);
 })();
 </script>
-<style>html[data-native] #store-link, html[data-native] #android-link { display: none !important; }</style>
 <style>
 :root {
   --bg:        #fafaf7;
@@ -566,10 +565,6 @@ input[type=file] {
     <span aria-current="page">Edit</span>
     <a href="create/app/index.html#/effects" title="Open the SpaceJank creator">Create</a>
   </nav>
-  <a class="btn" id="android-link" href="https://dr.eamer.dev/downloads/apps/jankify/" title="Download Jankify for Android">
-    <i class="fa-brands fa-android" aria-hidden="true"></i>
-    Android APK
-  </a>
 
   <div class="mode-select">
     <label for="mode">Mode</label>

@@ -20,8 +20,7 @@ cp "$repo_root/scripts/assets/spacejank-recipes.mjs" "$create_source/app/js/nati
 sync_bundle() {
   web_dir=$1
   bridge_script=$2
-  strip_app_store_link=$3
-  cover_viewport=${4:-false}
+  cover_viewport=${3:-false}
   output_html="$web_dir/index.html"
   temporary_html="$output_html.tmp"
 
@@ -41,9 +40,6 @@ sync_bundle() {
       my $n = s{<meta name="viewport" content="width=device-width,initial-scale=1">}{<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">};
       die "sync-web: viewport meta not found in the iOS page\n" unless $n == 1;
     ' "$temporary_html"
-  fi
-  if [ "$strip_app_store_link" = "true" ]; then
-    perl -0pi -e 's{\n  <a class="btn" id="store-link"[^>]*>.*?</a>\n}{}s' "$temporary_html"
   fi
   mv "$temporary_html" "$output_html"
 }
@@ -77,7 +73,7 @@ android_wording() {
   ' "$1"
 }
 
-sync_bundle "$repo_root/Jankify/Resources/Web" "ios-bridge.js" "true" "true"
+sync_bundle "$repo_root/Jankify/Resources/Web" "ios-bridge.js" "true"
 
 rm -rf "$repo_root/create"
 cp -R "$create_source" "$repo_root/create"
@@ -86,7 +82,7 @@ android_web_dir="$repo_root/android/app/src/main/assets"
 if [ -d "$repo_root/android" ]; then
   mkdir -p "$android_web_dir"
   cp "$repo_root/Jankify/Resources/Web/offline.css" "$android_web_dir/offline.css"
-  sync_bundle "$android_web_dir" "android-bridge.js" "false"
+  sync_bundle "$android_web_dir" "android-bridge.js"
   android_wording "$android_web_dir/index.html"
   "$repo_root/scripts/build-android-licenses.py"
   rm -rf "$android_web_dir/create"
